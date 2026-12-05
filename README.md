@@ -109,7 +109,7 @@ wattmeter export --range month --out electricity.csv
 | **macOS (Apple Silicon)** | `ioreg` `AppleSmartBattery` → `PowerTelemetryData` (`SystemPowerIn`, `SystemLoad`, `BatteryPower`) | **Direct hardware sensor** (`SystemPowerIn / efficiency`) |
 | **macOS (Intel)** | `ioreg` `AppleSmartBattery` (`Voltage × InstantAmperage`, `AdapterDetails`) | Battery V×A + adapter info |
 | **Windows 10/11** | WMI `root\wmi` `BatteryStatus` (`ChargeRate`, `DischargeRate`, `Voltage`, `PowerOnline`) + Win32 `GetSystemPowerStatus` fallback | **Exact** on battery & battery charging; AC system load uses configurable `--ac-load` (default `15W`) |
-| **Linux** | `/sys/class/power_supply/BAT*` & `AC*` | **Exact** on battery & battery charging; AC system load uses `--ac-load` |
+| **Linux** | `/sys/class/power_supply` batteries & adapters (detected by `type`; multiple batteries summed) | **Exact** on battery & battery charging; AC system load uses `--ac-load` |
 
 ### Calibrating Windows / Linux AC System Load
 
@@ -130,7 +130,7 @@ Most Windows laptops report exact battery `ChargeRate` and `DischargeRate` (mW),
 | `wattmeter now [--json]` | Instant power snapshot and live hourly cost |
 | `wattmeter live [--interval N] [--record]` | Real-time terminal power monitor |
 | `wattmeter report [today\|yesterday\|week\|month\|all\|YYYY-MM-DD] [--json]` | Electricity consumption & bill breakdown |
-| `wattmeter config [--rate R] [--currency C] [--symbol S] [--efficiency E] [--interval N] [--ac-load W]` | View or update settings |
+| `wattmeter config [--rate R] [--currency C] [--symbol S] [--efficiency E] [--interval N] [--max-gap S] [--ac-load W]` | View or update settings |
 | `wattmeter daemon <install\|uninstall\|start\|stop\|status\|run>` | Manage background auto-tracking daemon |
 | `wattmeter export [--range R] [--out FILE]` | Export recorded samples to CSV |
 

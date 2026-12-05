@@ -97,6 +97,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg.add_argument("--symbol", type=str, help="Currency symbol (e.g. ৳, $, €)")
     p_cfg.add_argument("--efficiency", type=float, help="Charger efficiency (0.50-1.00 or 50-100)")
     p_cfg.add_argument("--interval", type=int, help="Daemon sampling interval in seconds")
+    p_cfg.add_argument("--max-gap", type=int, help="Max seconds between samples before treating it as sleep (default: 60)")
     p_cfg.add_argument("--ac-load", type=float, help="Windows/Linux estimated AC system load in watts (default: 15)")
 
     # daemon
@@ -116,7 +117,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    enable_windows_ansi()
+    if sys.stdout is not None:
+        enable_windows_ansi()
     # Ensure UTF-8 output on Windows consoles when possible
     if hasattr(sys.stdout, "reconfigure"):
         try:
@@ -191,6 +193,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.interval is not None:
                 cfg.sample_interval_seconds = max(1, args.interval)
                 modified = True
+            if args.max_gap is not None:
+                cfg.max_integration_gap_seconds = max(10, args.max_gap)
+                modified = True
             if args.ac_load is not None:
                 cfg.ac_load_estimate_watts = max(0.0, args.ac_load)
                 modified = True
@@ -203,7 +208,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  Electricity Rate   : {cfg.currency_symbol}{cfg.rate_per_kwh:.4f} / kWh ({cfg.currency_code})")
             print(f"  Charger Efficiency : {round(cfg.charger_efficiency * 100)}%")
             print(f"  Sample Interval    : {cfg.sample_interval_seconds}s")
-            print(f"  Max Sleep Gap      : {cfg.max_integration_gap_seconds}s")
+            effective_gap = cfg.effective_max_gap_seconds()
+            gap_note = f" (effective {effective_gap:.0f}s for this interval)" if effective_gap > cfg.max_integration_gap_seconds else ""
+            print(f"  Max Sleep Gap      : {cfg.max_integration_gap_seconds}s{gap_note}")
             print(f"  AC Load Estimate   : {cfg.ac_load_estimate_watts:.1f}W (used on Windows/Linux AC)")
             print(f"  Database Path      : {get_database_file()}")
             return 0
@@ -253,7 +260,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     except Exception as exc:
-        sys.stderr.write(f"{ANSI.RED}Error:{ANSI.RESET} {exc}\n")
+        if sys.stderr is not None:  # None under pythonw.exe (Windows daemon)
+            sys.stderr.write(f"{ANSI.RED}Error:{ANSI.RESET} {exc}\n")
         return 1
 
     return 0

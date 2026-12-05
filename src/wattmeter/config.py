@@ -58,6 +58,16 @@ class WattMeterConfig:
         self.max_integration_gap_seconds = max(10, int(self.max_integration_gap_seconds))
         self.ac_load_estimate_watts = max(0.0, float(self.ac_load_estimate_watts))
 
+    def effective_max_gap_seconds(self, interval_seconds: float | None = None) -> float:
+        """Largest gap between two samples that is still integrated as energy.
+
+        The configured gap must always exceed the sampling interval, otherwise every
+        sample would be treated as a sleep gap and nothing would ever be recorded
+        (e.g. ``--interval 120`` with the default 60 s gap).
+        """
+        interval = float(interval_seconds if interval_seconds is not None else self.sample_interval_seconds)
+        return max(float(self.max_integration_gap_seconds), interval * 2.0 + 5.0)
+
     def to_json_dict(self) -> dict[str, Any]:
         # Keeps camelCase keys compatible with existing ~/.config/wattmeter/config.json
         return {

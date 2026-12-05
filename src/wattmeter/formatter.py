@@ -114,7 +114,7 @@ def format_snapshot(reading: PowerReading, config: WattMeterConfig) -> str:
         )
     lines.append(
         f"  {ANSI.DIM}Adapter Eff.   : {round(config.charger_efficiency * 100)}%  |  "
-        f"Tariff: {config.currency_symbol}{config.rate_per_kwh:.2f}/{config.currency_code} per kWh{ANSI.RESET}"
+        f"Tariff: {config.currency_symbol}{config.rate_per_kwh:.2f}/kWh ({config.currency_code}){ANSI.RESET}"
     )
     lines.append("─" * 56)
 
@@ -195,16 +195,18 @@ def format_report(
     if daily:
         lines.append("")
         lines.append(f"  {ANSI.BOLD}DAILY BREAKDOWN{ANSI.RESET}")
-        lines.append("  Date        │ Time    │ Wall AC    │ Battery Out │ Bill")
-        lines.append("  ────────────┼─────────┼────────────┼─────────────┼───────────")
+        # Column widths must match the row f-string below (date is 10 chars + 1 space).
+        lines.append("  Date       │ Time    │ Wall AC    │ Battery Out │ Bill")
+        lines.append("  ───────────┼─────────┼────────────┼─────────────┼───────────")
         max_wh = max((r.wall_ac_wh for r in daily), default=1.0)
-        for row in daily:
-            row_cost = calc.cost_for_kwh(row.wall_ac_kwh)
+        costs = [calc.format_currency(calc.cost_for_kwh(r.wall_ac_kwh)) for r in daily]
+        cost_width = max(len(c) for c in costs)
+        for row, cost_str in zip(daily, costs):
             mini = progress_bar(row.wall_ac_wh, max_wh, width=10)
             lines.append(
                 f"  {row.day} │ {format_duration(row.tracked_seconds):<7} │ "
                 f"{format_energy(row.wall_ac_wh):>10} │ {format_energy(row.battery_discharge_wh):>11} │ "
-                f"{calc.format_currency(row_cost)} {ANSI.GREEN}{mini}{ANSI.RESET}"
+                f"{cost_str:<{cost_width}} {ANSI.GREEN}{mini}{ANSI.RESET}"
             )
 
     lines.append("═" * 64)

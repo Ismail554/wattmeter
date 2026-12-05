@@ -4,6 +4,7 @@ import ctypes
 import json
 import subprocess
 import time
+from dataclasses import replace
 from typing import Any
 
 from wattmeter.models import PowerReadError, PowerReading
@@ -121,10 +122,12 @@ def _read_win32_fallback(
 ) -> PowerReading:
     class SYSTEM_POWER_STATUS(ctypes.Structure):
         _fields_ = [
-            ("ACLineStatus", ctypes.c_byte),
-            ("BatteryFlag", ctypes.c_byte),
-            ("BatteryLifePercent", ctypes.c_byte),
-            ("SystemStatusFlag", ctypes.c_byte),
+            # BYTE is unsigned; with c_byte the "unknown" value 255 reads as -1,
+            # which made BatteryFlag look like "charging" and the percent negative.
+            ("ACLineStatus", ctypes.c_ubyte),
+            ("BatteryFlag", ctypes.c_ubyte),
+            ("BatteryLifePercent", ctypes.c_ubyte),
+            ("SystemStatusFlag", ctypes.c_ubyte),
             ("BatteryLifeTime", ctypes.c_ulong),
             ("BatteryFullLifeTime", ctypes.c_ulong),
         ]
@@ -135,8 +138,9 @@ def _read_win32_fallback(
         raise PowerReadError("Windows GetSystemPowerStatus failed.")
 
     ac_online = status.ACLineStatus == 1
-    pct = status.BatteryLifePercent if status.BatteryLifePercent <= 100 else 100
-    charging = bool(status.BatteryFlag & 8)
+    pct = status.BatteryLifePercent if status.BatteryLifePercent <= 100 else 0
+    battery_flag_known = status.BatteryFlag != 255
+    charging = battery_flag_known and bool(status.BatteryFlag & 8)
 
     data = {
         "PowerOnline": ac_online,
@@ -153,12 +157,10 @@ def _read_win32_fallback(
         charger_efficiency=charger_efficiency,
         ac_load_estimate_watts=ac_load_estimate_watts,
     )
-    return PowerReading(
-        **{
-            **reading.__dict__,
-            "has_direct_wall_telemetry": False,
-            "telemetry_source": "windows-win32-fallback",
-        }
+    return replace(
+        reading,
+        has_direct_wall_telemetry=False,
+        telemetry_source="windows-win32-fallback",
     )
 
 

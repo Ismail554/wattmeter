@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 import platform
+import plistlib
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -42,8 +44,18 @@ def _linux_service_path() -> Path:
     return Path.home() / ".config" / "systemd" / "user" / LINUX_SERVICE_NAME
 
 
+def _python_executable() -> str:
+    """Absolute path of the interpreter running WattMeter.
+
+    Deliberately NOT ``Path.resolve()``: inside a venv / pipx / uv install the
+    interpreter is a symlink to the base Python, and resolving it would launch the
+    base interpreter, which does not have ``wattmeter`` installed.
+    """
+    return os.path.abspath(sys.executable)
+
+
 def _windows_pythonw() -> str:
-    exe = Path(sys.executable)
+    exe = Path(_python_executable())
     pythonw = exe.with_name("pythonw.exe")
     if pythonw.exists():
         return str(pythonw)
@@ -69,38 +81,19 @@ def _run_cmd(args: list[str]) -> tuple[int, str]:
 
 def _macos_plist_xml() -> str:
     log_path = str(get_log_file())
-    python_exe = str(Path(sys.executable).resolve())
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>{MACOS_LABEL}</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{python_exe}</string>
-        <string>-m</string>
-        <string>wattmeter</string>
-        <string>daemon</string>
-        <string>run</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>ProcessType</key>
-    <string>Background</string>
-    <key>LowPriorityIO</key>
-    <true/>
-    <key>Nice</key>
-    <integer>10</integer>
-    <key>StandardOutPath</key>
-    <string>{log_path}</string>
-    <key>StandardErrorPath</key>
-    <string>{log_path}</string>
-</dict>
-</plist>
-"""
+    plist = {
+        "Label": MACOS_LABEL,
+        "ProgramArguments": [_python_executable(), "-m", "wattmeter", "daemon", "run"],
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ProcessType": "Background",
+        "LowPriorityIO": True,
+        "Nice": 10,
+        "StandardOutPath": log_path,
+        "StandardErrorPath": log_path,
+    }
+    # plistlib escapes paths containing &, <, > etc. correctly.
+    return plistlib.dumps(plist).decode("utf-8")
 
 
 def _macos_install() -> None:
@@ -170,23 +163,90 @@ def _macos_status() -> DaemonStatus:
 
 # MARK: - Windows Task Scheduler
 
+def _xml_escape(text: str) -> str:
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def _windows_task_xml() -> str:
+    """Task Scheduler definition for the daemon.
+
+    ``schtasks /Create /SC ONLOGON`` cannot change the default power conditions,
+    which are "don't start on battery" and "stop when switching to battery" plus a
+    72 h run limit. For a battery tracker that silently stops all tracking as soon
+    as the laptop is unplugged, so the task is registered from XML instead.
+    """
+    user = os.environ.get("USERNAME", "")
+    domain = os.environ.get("USERDOMAIN", "")
+    user_id = f"{domain}\\{user}" if domain and user else user
+    user_xml = f"<UserId>{_xml_escape(user_id)}</UserId>" if user_id else ""
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>WattMeter device electricity tracker</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      {user_xml}
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      {user_xml}
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{_xml_escape(_windows_pythonw())}</Command>
+      <Arguments>-m wattmeter daemon run</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
 def _windows_install() -> None:
     get_data_dir().mkdir(parents=True, exist_ok=True)
-    py_exe = _windows_pythonw()
-    task_cmd = f'"{py_exe}" -m wattmeter daemon run'
-    rc, out = _run_cmd(
-        [
-            "schtasks",
-            "/Create",
-            "/F",
-            "/TN",
-            WINDOWS_TASK_NAME,
-            "/SC",
-            "ONLOGON",
-            "/TR",
-            task_cmd,
-        ]
-    )
+    fd, xml_path = tempfile.mkstemp(prefix="wattmeter-task-", suffix=".xml")
+    os.close(fd)
+    try:
+        # schtasks expects task XML encoded as UTF-16 (with BOM).
+        Path(xml_path).write_text(_windows_task_xml(), encoding="utf-16")
+        rc, out = _run_cmd(["schtasks", "/Create", "/F", "/TN", WINDOWS_TASK_NAME, "/XML", xml_path])
+    finally:
+        try:
+            os.unlink(xml_path)
+        except OSError:
+            pass
     if rc != 0:
         raise DaemonError(f"Failed to create Windows scheduled task: {out}")
     _windows_start()
@@ -217,7 +277,10 @@ def _windows_stop() -> None:
 def _windows_status() -> DaemonStatus:
     rc, out = _run_cmd(["schtasks", "/Query", "/TN", WINDOWS_TASK_NAME, "/FO", "LIST", "/V"])
     installed = rc == 0
-    running = installed and ("Status: Running" in out or "Running" in out)
+    running = installed and any(
+        line.strip().lower().startswith("status:") and "running" in line.lower()
+        for line in out.splitlines()
+    )
     return DaemonStatus(
         os_name="Windows (Task Scheduler)",
         installed=installed,
@@ -234,28 +297,30 @@ def _linux_install() -> None:
     unit = _linux_service_path()
     unit.parent.mkdir(parents=True, exist_ok=True)
     get_data_dir().mkdir(parents=True, exist_ok=True)
-    py_exe = str(Path(sys.executable).resolve())
-    unit.write_text(
-        f"""[Unit]
+    unit.write_text(_linux_unit_text(), encoding="utf-8")
+    _run_cmd(["systemctl", "--user", "daemon-reload"])
+    rc, out = _run_cmd(["systemctl", "--user", "enable", "--now", LINUX_SERVICE_NAME])
+    if rc != 0:
+        raise DaemonError(f"systemctl enable failed: {out}")
+
+
+def _linux_unit_text() -> str:
+    # Quote the interpreter path so paths with spaces work. No After=default.target:
+    # combined with WantedBy=default.target it creates an ordering cycle.
+    py_exe = _python_executable().replace("\\", "\\\\").replace('"', '\\"')
+    return f"""[Unit]
 Description=WattMeter Device Electricity Tracker
-After=default.target
 
 [Service]
 Type=simple
-ExecStart={py_exe} -m wattmeter daemon run
+ExecStart="{py_exe}" -m wattmeter daemon run
 Restart=always
 RestartSec=5
 Nice=10
 
 [Install]
 WantedBy=default.target
-""",
-        encoding="utf-8",
-    )
-    _run_cmd(["systemctl", "--user", "daemon-reload"])
-    rc, out = _run_cmd(["systemctl", "--user", "enable", "--now", LINUX_SERVICE_NAME])
-    if rc != 0:
-        raise DaemonError(f"systemctl enable failed: {out}")
+"""
 
 
 def _linux_uninstall() -> None:
@@ -361,11 +426,24 @@ def daemon_status() -> DaemonStatus:
     )
 
 
+MAX_LOG_BYTES = 1_000_000
+
+
+def _rotate_log(log_path: Path) -> None:
+    try:
+        if log_path.stat().st_size > MAX_LOG_BYTES:
+            log_path.replace(log_path.with_name(log_path.name + ".1"))
+    except OSError:
+        pass
+
+
 def run_daemon_loop() -> None:
     log_path = get_log_file()
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    last_error: str | None = None
 
     def log(msg: str) -> None:
+        _rotate_log(log_path)
         ts = datetime.now(tz=timezone.utc).isoformat()
         line = f"[{ts}] {msg}\n"
         try:
@@ -377,22 +455,29 @@ def run_daemon_loop() -> None:
     previous: PowerReading | None = None
     with EnergyDatabase() as db:
         log(f"WattMeter daemon started (os={platform.system()}, db={db.path})")
-        while True:
-            cfg = WattMeterConfig.load()
-            try:
-                reading = read_power(
-                    charger_efficiency=cfg.charger_efficiency,
-                    ac_load_estimate_watts=cfg.ac_load_estimate_watts,
-                )
-                db.record(
-                    reading=reading,
-                    previous=previous,
-                    max_gap_seconds=float(cfg.max_integration_gap_seconds),
-                )
-                previous = reading
-            except KeyboardInterrupt:
-                log("WattMeter daemon stopped by interrupt.")
-                break
-            except Exception as exc:
-                log(f"Sampling error: {exc}")
-            time.sleep(max(1, cfg.sample_interval_seconds))
+        try:
+            while True:
+                cfg = WattMeterConfig.load()
+                try:
+                    reading = read_power(
+                        charger_efficiency=cfg.charger_efficiency,
+                        ac_load_estimate_watts=cfg.ac_load_estimate_watts,
+                    )
+                    db.record(
+                        reading=reading,
+                        previous=previous,
+                        max_gap_seconds=cfg.effective_max_gap_seconds(),
+                    )
+                    previous = reading
+                    if last_error is not None:
+                        log("Sampling recovered.")
+                        last_error = None
+                except Exception as exc:
+                    # Log each distinct error once instead of every few seconds forever.
+                    msg = str(exc)
+                    if msg != last_error:
+                        log(f"Sampling error: {msg}")
+                        last_error = msg
+                time.sleep(max(1, cfg.sample_interval_seconds))
+        except KeyboardInterrupt:
+            log("WattMeter daemon stopped by interrupt.")
