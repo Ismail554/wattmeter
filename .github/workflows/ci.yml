@@ -31,3 +31,6 @@ jobs:
 
       - name: Verify CLI entrypoint
         run: wattmeter --version && wattmeter --help
+
+      - name: Smoke-test report rendering (screenshot generator)
+        run: python scripts/generate_screenshots.py --out "${{ runner.temp }}/screenshots"

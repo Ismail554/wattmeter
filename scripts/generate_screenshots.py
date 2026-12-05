@@ -42,6 +42,14 @@ from wattmeter.database import EnergyDatabase  # noqa: E402
 from wattmeter.models import PowerReading  # noqa: E402
 
 EFFICIENCY = 0.88
+# Fixed "now" so screenshots are reproducible and "today" has a full working day.
+DEMO_NOW = datetime(2026, 12, 4, 17, 30)
+
+
+class DemoDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):  # type: ignore[override]
+        return DEMO_NOW if tz is None else DEMO_NOW.astimezone(tz)
 
 
 # --------------------------------------------------------------------------- demo data
@@ -123,7 +131,7 @@ def seed_database(now: datetime) -> None:
 
 def run_cli(*argv: str) -> str:
     buf = io.StringIO()
-    with redirect_stdout(buf):
+    with redirect_stdout(buf), mock.patch.object(cli, "datetime", DemoDatetime):
         cli.main(list(argv))
     return buf.getvalue()
 
@@ -153,7 +161,8 @@ def capture_live_frame(now: datetime) -> str:
                 raise KeyboardInterrupt
 
     cfg = WattMeterConfig.load()
-    with mock.patch.object(live, "read_power", fake_read_power), \
+    with mock.patch.object(live, "datetime", DemoDatetime), \
+         mock.patch.object(live, "read_power", fake_read_power), \
          mock.patch.object(live, "time", FakeTime), \
          mock.patch.object(live, "daemon_status", lambda: mock.Mock(running=False)):
         out = io.StringIO()
@@ -268,9 +277,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "docs" / "screenshots")
     args = parser.parse_args()
-    args.out.mkdir(parents=True, exist_ok=True)
+    try:
+        args.out.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"error: cannot create output directory {args.out}: {exc}", file=sys.stderr)
+        return 1
 
-    now = datetime.now()
+    now = DEMO_NOW
     run_cli("config", "--rate", "0.16", "--currency", "USD", "--symbol", "$")
     seed_database(now)
 
@@ -292,7 +305,11 @@ def main() -> int:
 
     for name, (title, command, output) in shots.items():
         path = args.out / f"{name}.svg"
-        path.write_text(render_svg(title, command, output), encoding="utf-8")
+        try:
+            path.write_text(render_svg(title, command, output), encoding="utf-8")
+        except OSError as exc:
+            print(f"error: cannot write {path}: {exc}", file=sys.stderr)
+            return 1
         print(f"wrote {path}")
     return 0
 
