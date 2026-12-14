@@ -16,7 +16,8 @@ class TestDaemonDefinitions(unittest.TestCase):
         fake = os.path.join(os.sep, "home", "u", ".local", "pipx", "venvs", "wattmeter", "bin", "python")
         with mock.patch.object(sys, "executable", fake):
             self.assertEqual(daemon._python_executable(), os.path.abspath(fake))
-            self.assertIn(f'ExecStart="{os.path.abspath(fake)}"', daemon._linux_unit_text())
+            escaped = os.path.abspath(fake).replace("\\", "\\\\")
+            self.assertIn(f'ExecStart="{escaped}"', daemon._linux_unit_text())
             plist = plistlib.loads(daemon._macos_plist_xml().encode("utf-8"))
             self.assertEqual(plist["ProgramArguments"][0], os.path.abspath(fake))
 
@@ -48,7 +49,8 @@ class TestDaemonDefinitions(unittest.TestCase):
         ):
             plist = plistlib.loads(daemon._macos_plist_xml().encode("utf-8"))
             self.assertEqual(plist["ProgramArguments"], [expected, "daemon", "run"])
-            self.assertIn(f'ExecStart="{expected}" daemon run', daemon._linux_unit_text())
+            escaped = expected.replace("\\", "\\\\")
+            self.assertIn(f'ExecStart="{escaped}" daemon run', daemon._linux_unit_text())
 
     def test_frozen_windows_prefers_wattmeterw_when_present(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,3 +1,4 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -38,7 +39,8 @@ class TestLinuxPowerReader(unittest.TestCase):
     def test_adapter_detected_by_type_not_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _supply(root, "ucsi-source-psy-USBC000:001", type="USB", online=1)
+            adapter_name = "ucsi-source-psy-USBC000-001" if sys.platform == "win32" else "ucsi-source-psy-USBC000:001"
+            _supply(root, adapter_name, type="USB", online=1)
             _supply(root, "CMB0", type="Battery", status="Charging", capacity=50,
                     current_now=2_000_000, voltage_now=15_000_000)
 
