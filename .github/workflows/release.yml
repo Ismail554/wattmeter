@@ -1,0 +1,151 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (defaults to ref name)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-binaries:
+    fail-fast: false
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x86_64
+            archive: zip
+          - os: macos-latest
+            target: macos-arm64
+            archive: tar.gz
+          - os: macos-15-intel
+            target: macos-x86_64
+            archive: tar.gz
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            archive: tar.gz
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            archive: tar.gz
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install package and PyInstaller
+        run: python -m pip install --upgrade pip && python -m pip install . pyinstaller
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build standalone binary
+        run: pyinstaller --clean --noconfirm packaging/wattmeter.spec
+
+      - name: Smoke-test Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\dist\wattmeter\wattmeter.exe --version
+          .\dist\wattmeter\wattmeter.exe --help
+          .\dist\wattmeter\wattmeter.exe config
+          .\dist\wattmeter\wattmeter.exe now --json
+          if (-not (Test-Path .\dist\wattmeter\wattmeterw.exe)) {
+            throw "Expected windowless daemon binary wattmeterw.exe was not built."
+          }
+
+      - name: Smoke-test POSIX binary
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          ./dist/wattmeter --version
+          ./dist/wattmeter --help
+          ./dist/wattmeter config
+
+      - name: Archive Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          Compress-Archive -Path .\dist\wattmeter\* -DestinationPath "release-assets/wattmeter-${{ matrix.target }}.zip" -Force
+
+      - name: Archive POSIX binary
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          tar -czf "release-assets/wattmeter-${{ matrix.target }}.tar.gz" -C dist wattmeter
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-${{ matrix.target }}
+          path: release-assets/*
+
+  build-python:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist and wheel
+        run: python -m pip install --upgrade pip build && python -m build --outdir release-assets
+
+      - name: Upload Python artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-python
+          path: release-assets/*
+
+  release:
+    needs: [build-binaries, build-python]
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          cd release-assets
+          sha256sum wattmeter-* > SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release-assets/* \
+              --title "WattMeter $RELEASE_TAG" \
+              --generate-notes
+          fi

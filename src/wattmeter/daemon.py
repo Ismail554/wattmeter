@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import os
 import platform
 import plistlib
@@ -44,6 +45,10 @@ def _linux_service_path() -> Path:
     return Path.home() / ".config" / "systemd" / "user" / LINUX_SERVICE_NAME
 
 
+def _is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
 def _python_executable() -> str:
     """Absolute path of the interpreter running WattMeter.
 
@@ -54,12 +59,28 @@ def _python_executable() -> str:
     return os.path.abspath(sys.executable)
 
 
+def _daemon_command() -> list[str]:
+    if _is_frozen():
+        return [_python_executable(), "daemon", "run"]
+    return [_python_executable(), "-m", "wattmeter", "daemon", "run"]
+
+
 def _windows_pythonw() -> str:
     exe = Path(_python_executable())
     pythonw = exe.with_name("pythonw.exe")
     if pythonw.exists():
         return str(pythonw)
     return str(exe)
+
+
+def _windows_daemon_command() -> tuple[str, str]:
+    if _is_frozen():
+        exe = Path(_python_executable())
+        windowed = exe.with_name("wattmeterw.exe")
+        if windowed.exists():
+            return str(windowed), "daemon run"
+        return str(exe), "daemon run"
+    return _windows_pythonw(), "-m wattmeter daemon run"
 
 
 def _run_cmd(args: list[str]) -> tuple[int, str]:
@@ -83,7 +104,7 @@ def _macos_plist_xml() -> str:
     log_path = str(get_log_file())
     plist = {
         "Label": MACOS_LABEL,
-        "ProgramArguments": [_python_executable(), "-m", "wattmeter", "daemon", "run"],
+        "ProgramArguments": _daemon_command(),
         "RunAtLoad": True,
         "KeepAlive": True,
         "ProcessType": "Background",
@@ -180,6 +201,9 @@ def _windows_task_xml() -> str:
     72 h run limit. For a battery tracker that silently stops all tracking as soon
     as the laptop is unplugged, so the task is registered from XML instead.
     """
+    cmd, args = _windows_daemon_command()
+    if " " in cmd and not (cmd.startswith('"') and cmd.endswith('"')):
+        cmd = f'"{cmd}"'
     user = os.environ.get("USERNAME", "")
     domain = os.environ.get("USERDOMAIN", "")
     user_id = f"{domain}\\{user}" if domain and user else user
@@ -226,8 +250,8 @@ def _windows_task_xml() -> str:
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>{_xml_escape(_windows_pythonw())}</Command>
-      <Arguments>-m wattmeter daemon run</Arguments>
+      <Command>{_xml_escape(cmd)}</Command>
+      <Arguments>{_xml_escape(args)}</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -307,13 +331,15 @@ def _linux_install() -> None:
 def _linux_unit_text() -> str:
     # Quote the interpreter path so paths with spaces work. No After=default.target:
     # combined with WantedBy=default.target it creates an ordering cycle.
-    py_exe = _python_executable().replace("\\", "\\\\").replace('"', '\\"')
+    cmd = _daemon_command()
+    exe_escaped = cmd[0].replace("\\", "\\\\").replace('"', '\\"')
+    args_str = " ".join(cmd[1:])
     return f"""[Unit]
 Description=WattMeter Device Electricity Tracker
 
 [Service]
 Type=simple
-ExecStart="{py_exe}" -m wattmeter daemon run
+ExecStart="{exe_escaped}" {args_str}
 Restart=always
 RestartSec=5
 Nice=10
@@ -437,7 +463,20 @@ def _rotate_log(log_path: Path) -> None:
         pass
 
 
+def _detach_owned_windows_console() -> None:
+    if platform.system().lower() != "windows" or not _is_frozen():
+        return
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        pids = (ctypes.c_uint32 * 2)()
+        if kernel32.GetConsoleProcessList(pids, 2) == 1:
+            kernel32.FreeConsole()
+    except Exception:
+        pass
+
+
 def run_daemon_loop() -> None:
+    _detach_owned_windows_console()
     log_path = get_log_file()
     log_path.parent.mkdir(parents=True, exist_ok=True)
     last_error: str | None = None

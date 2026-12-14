@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import csv
+import ctypes
 import io
-import os
 import platform
 from datetime import datetime, timezone
 
@@ -13,8 +13,18 @@ from wattmeter.models import PowerReading
 
 
 def enable_windows_ansi() -> None:
-    if platform.system().lower() == "windows":
-        os.system("")
+    if platform.system().lower() != "windows":
+        return
+    try:
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        if not handle or handle == -1:
+            return
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    except Exception:
+        pass
 
 
 class ANSI:

@@ -1,6 +1,7 @@
 # ⚡ WattMeter
 
 [![CI](https://github.com/Ismail554/wattmeter/actions/workflows/ci.yml/badge.svg)](https://github.com/Ismail554/wattmeter/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Ismail554/wattmeter)](https://github.com/Ismail554/wattmeter/releases/latest)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
@@ -63,31 +64,56 @@ A lightweight, **zero-dependency** CLI and background daemon for **macOS, Window
 
 ## Installation
 
+### Pre-built Binaries (Recommended — no Python or Git required)
+
+**Windows (PowerShell)**
+
+```powershell
+irm https://raw.githubusercontent.com/Ismail554/wattmeter/main/scripts/install.ps1 | iex
+```
+
+This downloads the latest release, installs `wattmeter.exe` and `wattmeterw.exe` to `%LOCALAPPDATA%\Programs\wattmeter`, adds that folder to your user `PATH`, and makes `wattmeter` available immediately in your current PowerShell window.
+
+Or download `wattmeter-windows-x86_64.zip` manually from [GitHub Releases](https://github.com/Ismail554/wattmeter/releases/latest), extract it, and add the folder to your `PATH`.
+
+**macOS & Linux**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Ismail554/wattmeter/main/scripts/install.sh | sh
+```
+
+This installs the standalone `wattmeter` binary for your OS/architecture (`macos-arm64`, `macos-x86_64`, `linux-x86_64`, or `linux-arm64`) to `~/.local/bin/wattmeter`. You can also download the `.tar.gz` archive directly from [GitHub Releases](https://github.com/Ismail554/wattmeter/releases/latest).
+
+### With Python (optional, no Git required)
+
 Requires **Python 3.10+**.
 
 **macOS & Linux**
 
 ```bash
 # Recommended: isolated CLI install
-pipx install git+https://github.com/Ismail554/wattmeter.git
+pipx install https://github.com/Ismail554/wattmeter/archive/refs/heads/main.zip
 # or
-uv tool install git+https://github.com/Ismail554/wattmeter.git
+uv tool install https://github.com/Ismail554/wattmeter/archive/refs/heads/main.zip
 
 # Or plain pip
-pip install git+https://github.com/Ismail554/wattmeter.git
+pip install https://github.com/Ismail554/wattmeter/archive/refs/heads/main.zip
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-pipx install git+https://github.com/Ismail554/wattmeter.git
+pipx install https://github.com/Ismail554/wattmeter/archive/refs/heads/main.zip
 # or
-py -m pip install git+https://github.com/Ismail554/wattmeter.git
+py -m pip install https://github.com/Ismail554/wattmeter/archive/refs/heads/main.zip
+# (or `python -m pip install ...` if `py` is not installed)
 ```
 
 > **Windows tip:** if `wattmeter` is not recognized after `pip install`, add Python's `Scripts` folder to your `PATH`, or run `py -m wattmeter ...` instead.
 
-**From source**
+### From source
+
+Requires `git` and Python 3.10+:
 
 ```bash
 git clone https://github.com/Ismail554/wattmeter.git
@@ -147,10 +173,10 @@ wattmeter daemon start      # resume tracking
 | OS | What `install` creates |
 |---|---|
 | macOS | `~/Library/LaunchAgents/com.wattmeter.daemon.plist` (LaunchAgent, low priority) |
-| Windows | Task Scheduler task `\WattMeterDaemon`, runs hidden via `pythonw.exe`, **keeps running on battery** |
+| Windows | Task Scheduler task `\WattMeterDaemon`, runs hidden via `wattmeterw.exe` (standalone release) or `pythonw.exe` (Python install), **keeps running on battery** |
 | Linux | `~/.config/systemd/user/wattmeter.service` (`systemctl --user`) |
 
-No admin / sudo rights are needed. Install the daemon from the **same Python environment** you'll keep WattMeter in (e.g. your pipx install) — the service points at that interpreter.
+No admin / sudo rights are needed. If you installed via Python, install the daemon from the **same Python environment** you'll keep WattMeter in (e.g. your pipx install) — the service points at that interpreter or binary.
 
 > **Linux:** to keep tracking when you're logged out, run `loginctl enable-linger $USER` once.
 
@@ -240,10 +266,12 @@ On Apple Silicon Macs this isn't needed — the wall input is read directly from
 
 | Symptom | Fix |
 |---|---|
-| `wattmeter: command not found` | Python's scripts dir isn't on `PATH`. Use `pipx`, or run `python3 -m wattmeter …` (`py -m wattmeter …` on Windows). |
+| `wattmeter: command not found` | If you used the standalone installer, reopen your terminal (or ensure `%LOCALAPPDATA%\Programs\wattmeter` on Windows / `~/.local/bin` on macOS & Linux is on `PATH`). If you installed via Python, add Python's scripts dir to `PATH`, or run `python3 -m wattmeter …` (`py -m wattmeter …` on Windows). |
+| Windows SmartScreen ("Windows protected your PC") | Pre-built binaries are not code-signed yet. Click **More info → Run anyway**, or install from source via Python. |
+| macOS Gatekeeper ("developer cannot be verified") | When downloading the `.tar.gz` manually in a browser, run `xattr -d com.apple.quarantine /path/to/wattmeter` (`install.sh` clears this automatically). |
 | Report says *No energy data recorded* | Nothing has been recorded yet. Run `wattmeter daemon install` (or `wattmeter live --record`) and check back in a few minutes. |
 | `daemon status` shows *Stopped* | Run `wattmeter daemon start`, then inspect the log file shown by `daemon status`. |
-| Daemon stopped working after reinstalling Python / pipx | The service still points at the old interpreter. Run `wattmeter daemon install` again. |
+| Daemon stopped working after reinstalling / moving WattMeter | The service still points at the old binary or Python interpreter. Run `wattmeter daemon install` again. |
 | Windows: numbers look flat while plugged in | Expected when the battery is full — calibrate `--ac-load` (see above). |
 | Linux desktop / VM: wattage never changes | There's no battery in `/sys/class/power_supply`, so the reading is just your `--ac-load` estimate. WattMeter is designed for battery-powered devices. |
 
@@ -251,12 +279,19 @@ The daemon log (`daemon.log`, see [locations](#data--config-locations)) records 
 
 ### Uninstalling
 
+First remove the background service:
+
 ```bash
-wattmeter daemon uninstall      # remove the background service
-pipx uninstall wattmeter        # or: pip uninstall wattmeter
+wattmeter daemon uninstall
 ```
 
-Then delete the config and data folders listed below if you also want to remove your history.
+Then remove the program:
+
+- **Windows (standalone):** `Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\wattmeter"`
+- **macOS & Linux (standalone):** `rm -f ~/.local/bin/wattmeter`
+- **Python install:** `pipx uninstall wattmeter` (or `pip uninstall wattmeter`)
+
+Delete the config and data folders listed below if you also want to remove your history.
 
 ---
 
